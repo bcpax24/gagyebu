@@ -200,7 +200,7 @@ label.lb{display:block; font-size:12.5px; color:var(--ink-2); margin:10px 0 5px}
 
 <script>
 'use strict';
-const BUILD = 'v1.6';
+const BUILD = 'v1.7';
 const LS = { cfg:'gb.cfg', last:'gb.lastWallet', outbox:'gb.outbox', incCorp:'gb.incCorp', cache:'gb.cache' };
 
 /* Supabase 라이브러리: 버전 고정(브라우저·서비스워커가 오래 캐시) + 비차단 로드.
@@ -829,7 +829,7 @@ function renderSettings(){
     <div class="card">
       <div class="h">카테고리</div>
       <div class="catgrid">${S.cats.map(c => `<button class="chip" style="${c.hidden?'opacity:.4':''}" data-act="editCat" data-v="${c.id}">${esc(c.icon)} ${esc(c.name)}${c.is_fixed?' ·고정':''}</button>`).join('')}</div>
-      <button class="add" data-act="editCat">+ 카테고리 추가</button>
+      <div class="row"><button class="add sp" style="text-align:left" data-act="editCat">+ 카테고리 추가</button><button class="add" data-act="sortCats">↕ 사용 빈도순 정렬</button></div>
     </div>
 
     <div class="card">
@@ -1050,6 +1050,28 @@ function editRecur(id){
   });
 }
 
+/* ---- 카테고리 사용 빈도순 정렬: 최근 1년 거래 건수로 sort 값을 다시 매김 ---- */
+function orderByUsage(cats, counts){
+  return [...cats].sort((a,b) => (counts[b.id]||0) - (counts[a.id]||0) || a.sort - b.sort);
+}
+async function sortCatsByUsage(btn){
+  const label = btn.textContent; btn.disabled = true; btn.textContent = '정렬 중…';
+  try {
+    const counts = {}, PAGE = 1000, since = addDays(today(), -365);
+    for (let from = 0; ; from += PAGE) {   // Supabase는 한 번에 최대 1000건 → 나눠서 받기
+      const rows = await q(sb.from('transactions').select('category_id')
+        .not('category_id', 'is', null).neq('status', 'skipped').gte('occurred_on', since)
+        .order('id').range(from, from + PAGE - 1));
+      rows.forEach(r => counts[r.category_id] = (counts[r.category_id]||0) + 1);
+      if (rows.length < PAGE) break;
+    }
+    const sorted = orderByUsage(S.cats, counts);
+    await q(sb.from('categories').upsert(sorted.map((c, i) => ({ ...c, sort: i + 1 })), { onConflict:'id' }));
+    await loadMeta(); renderSettings(); saveCache();
+    toast('최근 1년 사용 횟수 순으로 정렬했어');
+  } catch (e) { btn.disabled = false; btn.textContent = label; showErr('정렬 실패: ' + e.message); }
+}
+
 function addRule(){
   const st = { cat:null };
   openSheet(`<h3>자동분류 규칙 추가</h3>
@@ -1129,6 +1151,7 @@ async function act(el, e){
     case 'editCat': return editCat(v);
     case 'editRecur': return editRecur(v);
     case 'addRule': return addRule();
+    case 'sortCats': return sortCatsByUsage(el);
     case 'delRule': await q(sb.from('rules').delete().eq('id', v)); await loadMeta(); return renderSettings();
     case 'newToken': {
       const tok = Array.from(crypto.getRandomValues(new Uint8Array(20)), b => b.toString(16).padStart(2,'0')).join('');
