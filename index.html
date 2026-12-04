@@ -200,7 +200,7 @@ label.lb{display:block; font-size:12.5px; color:var(--ink-2); margin:10px 0 5px}
 
 <script>
 'use strict';
-const BUILD = 'v1.4';
+const BUILD = 'v1.5';
 const LS = { cfg:'gb.cfg', last:'gb.lastWallet', outbox:'gb.outbox', incCorp:'gb.incCorp', cache:'gb.cache' };
 
 /* Supabase 라이브러리: 버전 고정(브라우저·서비스워커가 오래 캐시) + 비차단 로드.
@@ -596,7 +596,7 @@ function memoIndex(){
 function renderInput(){
   const use = catUsage();
   const cats = S.cats.filter(c => !c.hidden).sort((a,b) => (use[b.id]||0)-(use[a.id]||0) || a.sort-b.sort);
-  const shown = I.allCats || cats.length <= 12 ? cats : cats.slice(0, 11);
+  const shown = cats;   // 더보기 없이 전부 표시 (많으면 영역 안에서 스크롤)
   const favs = favorites();
   const memos = [...memoIndex().keys()].slice(0, 80);
   const t = today(), y = addDays(t,-1), y2 = addDays(t,-2);
@@ -615,8 +615,7 @@ function renderInput(){
       <button class="chip ${I.date===y2?'on':''}" data-act="idate" data-v="${y2}">그제</button>
       <label class="chip ${other?'on':''}" style="position:relative">${other ? dayLabel(I.date) : '날짜 선택'}<input type="date" id="idatePick" value="${I.date}"></label>
     </div>
-    <div class="cats">${shown.map(c => `<button class="${I.cat===c.id?'on':''}" data-act="icat" data-v="${c.id}"><span class="ic">${esc(c.icon)}</span>${esc(c.name)}</button>`).join('')}
-      ${cats.length > 12 ? `<button data-act="allcats"><span class="ic">${I.allCats?'⌃':'⋯'}</span>${I.allCats?'접기':'더보기'}</button>` : ''}</div>
+    <div class="cats">${shown.map(c => `<button class="${I.cat===c.id?'on':''}" data-act="icat" data-v="${c.id}"><span class="ic">${esc(c.icon)}</span>${esc(c.name)}</button>`).join('')}</div>
     <input class="field memo" id="imemo" placeholder="메모 (가맹점 등, 선택)" value="${esc(I.memo)}" list="memoList" autocomplete="off" enterkeyhint="done">
     <datalist id="memoList">${memos.map(m => `<option value="${esc(m)}">`).join('')}</datalist>
     <div class="keys num">
