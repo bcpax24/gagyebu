@@ -200,7 +200,7 @@ label.lb{display:block; font-size:12.5px; color:var(--ink-2); margin:10px 0 5px}
 
 <script>
 'use strict';
-const BUILD = 'v1.5';
+const BUILD = 'v1.6';
 const LS = { cfg:'gb.cfg', last:'gb.lastWallet', outbox:'gb.outbox', incCorp:'gb.incCorp', cache:'gb.cache' };
 
 /* Supabase 라이브러리: 버전 고정(브라우저·서비스워커가 오래 캐시) + 비차단 로드.
@@ -758,6 +758,12 @@ function renderReport(){
     </div>
 
     <div class="card">
+      <div class="h">결제수단별 (전체)</div>
+      ${Object.keys(byW).length ? Object.entries(byW).sort((a,b) => b[1]-a[1]).map(([k,v]) => { const w = W(k); return `<div class="wl"><span>${esc(w?.name || '결제수단 없음')} ${w && !w.include_in_stats ? '<span class="tag">통계 제외</span>' : ''}</span><b class="num">${won(v)}</b></div>`; }).join('') : '<div class="muted">없음</div>'}
+      ${S.wallets.some(w => w.kind==='credit') ? '<div class="muted" style="margin-top:8px">신용카드 사용액은 다음 달 대금으로 빠져나가. 대금 이체는 "이체"로 기록하면 이중 집계가 안 돼.</div>' : ''}
+    </div>
+
+    <div class="card">
       <div class="h">카테고리별</div>
       ${catRows.length ? catRows.map(([k,v]) => { const c = C(k); return `<button class="bar" data-act="catJump" data-v="${k}">
         <div class="top"><span>${esc(c?.icon || '❔')}</span><span class="sp">${esc(c?.name || '미분류')}</span><b class="num">${won(v)}</b><span class="p num">${total ? Math.round(v/total*100) : 0}%</span></div>
@@ -771,11 +777,6 @@ function renderReport(){
       <div class="chart" id="cumChart"></div>
     </div>
 
-    <div class="card">
-      <div class="h">결제수단별 (전체)</div>
-      ${Object.keys(byW).length ? Object.entries(byW).sort((a,b) => b[1]-a[1]).map(([k,v]) => { const w = W(k); return `<div class="wl"><span>${esc(w?.name || '결제수단 없음')} ${w && !w.include_in_stats ? '<span class="tag">통계 제외</span>' : ''}</span><b class="num">${won(v)}</b></div>`; }).join('') : '<div class="muted">없음</div>'}
-      ${S.wallets.some(w => w.kind==='credit') ? '<div class="muted" style="margin-top:8px">신용카드 사용액은 다음 달 대금으로 빠져나가. 대금 이체는 "이체"로 기록하면 이중 집계가 안 돼.</div>' : ''}
-    </div>
   </div>`;
   drawCum(cur, prev, curMonth ? todayD : daysIn(S.month));
 }
