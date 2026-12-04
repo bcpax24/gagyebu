@@ -11,7 +11,8 @@
 <meta name="theme-color" content="#121214" media="(prefers-color-scheme: dark)">
 <title>가계부</title>
 <link rel="apple-touch-icon" id="touchIcon">
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="preload" as="script" href="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js">
 <style>
 :root{
   --bg:#f6f5f2; --surface:#ffffff; --surface-2:#efede8; --ink:#1c1c1e; --ink-2:#626268; --ink-3:#9c9ca3;
@@ -199,8 +200,23 @@ label.lb{display:block; font-size:12.5px; color:var(--ink-2); margin:10px 0 5px}
 
 <script>
 'use strict';
-const BUILD = 'v1.3';
-const LS = { cfg:'gb.cfg', last:'gb.lastWallet', outbox:'gb.outbox', incCorp:'gb.incCorp' };
+const BUILD = 'v1.4';
+const LS = { cfg:'gb.cfg', last:'gb.lastWallet', outbox:'gb.outbox', incCorp:'gb.incCorp', cache:'gb.cache' };
+
+/* Supabase 라이브러리: 버전 고정(브라우저·서비스워커가 오래 캐시) + 비차단 로드.
+   화면은 기기 캐시로 먼저 그리고, 라이브러리는 그동안 뒤에서 받는다. */
+const LIB_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js';
+let libP = null;
+function loadLib(){
+  return libP ||= new Promise(res => {
+    if (window.supabase) return res(true);
+    const s = document.createElement('script'); s.src = LIB_URL;
+    s.onload = () => res(!!window.supabase);
+    s.onerror = () => { libP = null; s.remove(); res(false); };
+    document.head.append(s);
+  });
+}
+loadLib();
 const KIND = { credit:'신용', check:'체크', corp:'법인', bank:'통장', cash:'현금' };
 const DEFAULT_WALLETS = [
   {name:'신용카드', kind:'credit', include_in_stats:true,  sort:1},
@@ -233,7 +249,7 @@ const uuid = () => (crypto.randomUUID ? crypto.randomUUID() :
   'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = crypto.getRandomValues(new Uint8Array(1))[0] & 15; return (c==='x'?r:(r&3|8)).toString(16); }));
 const lsGet = (k, d) => { try { const v = localStorage.getItem(k); const p = v==null ? null : JSON.parse(v); return p==null ? d : p; } catch { return d; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { showErr('기기 저장 실패: '+e.message); } };
-const isNetErr = e => !navigator.onLine || /fetch|network|Load failed|NetworkError/i.test(e?.message||String(e));
+const isNetErr = e => !navigator.onLine || e?.offline || /fetch|network|Load failed|NetworkError/i.test(e?.message||String(e));
 async function q(p){ const { data, error } = await p; if (error) throw error; return data; }
 
 /* 연결 정보 정리: URL은 https://xxx.supabase.co 형태로, 키는 공백·줄바꿈·특수문자 제거 */
@@ -299,7 +315,8 @@ if (window.visualViewport) {
 }
 
 /* ---------- home-screen icon (PNG generated on the fly) ---------- */
-(function makeIcon(){
+/* 첫 화면을 그린 뒤 한가할 때 생성 (시작 경로에서 제외) */
+(window.requestIdleCallback || (f => setTimeout(f, 1500)))(function makeIcon(){
   try {
     const c = document.createElement('canvas'); c.width = c.height = 180; const x = c.getContext('2d');
     x.fillStyle = '#2f62e8'; x.fillRect(0,0,180,180);
@@ -307,7 +324,31 @@ if (window.visualViewport) {
     x.fillText('₩', 90, 96);
     $('#touchIcon').href = c.toDataURL('image/png');
   } catch {}
-})();
+});
+
+/* 서비스워커: 앱 파일과 라이브러리를 기기에 저장해서 다음 실행부터 네트워크 없이 바로 뜸 */
+if ('serviceWorker' in navigator && location.protocol === 'https:')
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+
+/* ---------- 기기 캐시 (마지막으로 받은 데이터) ---------- */
+function saveCache(){
+  if (!user) return;
+  const cur = ymOf(today()), has = S.month === cur;
+  try {
+    localStorage.setItem(LS.cache, JSON.stringify({ v:1, uid:user.id, month: has ? cur : null,
+      wallets:S.wallets, cats:S.cats, recur:S.recur, rules:S.rules, token:S.token,
+      tx: has ? S.tx : [], prevTx: has ? S.prevTx : [], recent:S.recent }));
+  } catch {}   // 용량 초과 등은 무시 (캐시는 선택 사항)
+}
+function applyCache(c){
+  Object.assign(S, { wallets:c.wallets||[], cats:c.cats||[], recur:c.recur||[], rules:c.rules||[], token:c.token||null,
+    recent:c.recent||[], tx: c.month===S.month ? c.tx||[] : [], prevTx: c.month===S.month ? c.prevTx||[] : [] });
+}
+function clearCache(){ try { localStorage.removeItem(LS.cache); } catch {} }
+function preconnect(url){
+  if (document.querySelector(`link[rel=preconnect][href="${url}"]`)) return;
+  const l = document.createElement('link'); l.rel = 'preconnect'; l.href = url; l.crossOrigin = ''; document.head.append(l);
+}
 
 /* =====================================================================
    BOOT / AUTH
@@ -315,12 +356,32 @@ if (window.visualViewport) {
 async function boot(){
   let cfg = lsGet(LS.cfg, null);
   if (cfg) { const n = normCfg(cfg.url, cfg.key); if (n.err) cfg = null; else if (n.url !== cfg.url || n.key !== cfg.key) { cfg = n; lsSet(LS.cfg, n); } }
-  if (!cfg || !cfg.url || !cfg.key || !window.supabase) { renderSetup(!window.supabase); return; }
+  if (!cfg || !cfg.url || !cfg.key) { renderSetup(); return; }
+  preconnect(cfg.url);
+
+  // 1) 지난번 데이터가 있으면 네트워크를 기다리지 않고 바로 화면을 그림
+  const cache = lsGet(LS.cache, null);
+  const warm = !!(cache && cache.v === 1 && cache.uid);
+  if (warm) {
+    applyCache(cache);
+    if (!I.wallet || !W(I.wallet)) I.wallet = S.wallets.find(w => w.kind!=='bank')?.id || S.wallets[0]?.id || null;
+    $('#tabs').classList.remove('hidden'); render(); outboxNote();
+  }
+
+  // 2) 그동안 라이브러리·세션 준비
+  if (!await loadLib()) {
+    if (warm) { setNet('오프라인 — 입력은 기기에 보관했다가 연결되면 올라가.'); return; }
+    renderSetup(true); return;
+  }
   sb = window.supabase.createClient(cfg.url, cfg.key, { auth:{ persistSession:true, autoRefreshToken:true } });
-  const { data } = await sb.auth.getSession();
+  const { data, error } = await sb.auth.getSession();
   user = data.session?.user || null;
-  if (!user) { renderLogin(); return; }
-  await startApp();
+  if (!user) {
+    if (warm && error && isNetErr(error)) { setNet('오프라인 — 입력은 기기에 보관했다가 연결되면 올라가.'); return; }
+    clearCache(); renderLogin(); return;
+  }
+  // 3) 최신 데이터로 갱신 (캐시가 다른 계정 것이면 버리고 새로 로드)
+  await startApp(warm && cache.uid === user.id);
 }
 
 function renderSetup(noLib){
@@ -378,21 +439,30 @@ async function doAuth(signup){
   }
 }
 
-async function startApp(){
+async function startApp(warm){
   $('#tabs').classList.remove('hidden');
-  $('#main').innerHTML = '<div class="view"><div class="empty">불러오는 중…</div></div>';
+  if (!warm) $('#main').innerHTML = '<div class="view"><div class="empty">불러오는 중…</div></div>';
   try {
-    await loadMeta();
+    // 예전: 메타 → 대기열 → 고정지출(쓰기 2회) → 거래, 4~5번 왕복을 차례로 기다림
+    // 지금: 대기열이 있을 때만 먼저 올리고, 나머지 조회는 한 번에 병렬로
+    if (lsGet(LS.outbox, []).length) await flushOutbox(); else outboxNote();
+    await Promise.all([loadMeta(), loadMonth(), loadRecent()]);
     if (!S.wallets.length && !S.cats.length) await seedDefaults();
-    await flushOutbox();
-    await ensureRecurring();
-    await Promise.all([loadMonth(), loadRecent()]);
+    if (await ensureRecurring()) await loadMonth();
+    saveCache();
   } catch (e) {
     if (isNetErr(e)) setNet('오프라인 — 입력은 기기에 보관했다가 연결되면 올라가.');
     else showErr('불러오기 실패: ' + e.message + (/does not exist|schema cache|Could not find/i.test(e.message) ? ' → schema.sql을 실행했는지 확인해줘.' : ''));
   }
   if (!I.wallet || !W(I.wallet)) I.wallet = S.wallets.find(w => w.kind!=='bank')?.id || S.wallets[0]?.id || null;
-  render();
+  if (warm) softRender(); else render();
+}
+
+/* 캐시로 이미 화면이 떠 있을 때: 입력 중이면 방해하지 않고 배지만 갱신 */
+function softRender(){
+  const a = document.activeElement;
+  const typing = a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+  if (typing || (S.tab === 'input' && I.amt)) updateBadge(); else render();
 }
 
 async function seedDefaults(){
@@ -430,11 +500,17 @@ async function loadRecent(){
     .order('created_at', { ascending:false }).limit(1500));
 }
 
-/* 이번 달 고정지출 자동 생성 (중복은 DB 제약으로 무시) */
+/* 이번 달 고정지출 자동 생성 (중복은 DB 제약으로 무시)
+   이번 달 거래를 이미 불러온 상태면 빠진 것·확정할 것이 있을 때만 서버에 씀 → 평소엔 요청 0회.
+   반환값: 서버 데이터를 바꿨으면 true (호출한 쪽에서 loadMonth 다시) */
 async function ensureRecurring(){
   const ym = ymOf(today()), t = today();
-  const act = S.recur.filter(r => r.active);
+  const known = S.month === ym;
+  const have = new Set(known ? [...S.tx, ...S.prevTx].filter(x => x.recurring_id && x.period === ym).map(x => x.recurring_id) : []);
+  const act = S.recur.filter(r => r.active && !have.has(r.id));
+  let changed = false;
   if (act.length) {
+    changed = true;
     const rows = act.map(r => {
       const d = `${ym}-${pad(Math.min(r.day, daysIn(ym)))}`;
       return { id: uuid(), recurring_id:r.id, period:ym, occurred_on:d, amount:r.amount, type:r.type,
@@ -445,9 +521,14 @@ async function ensureRecurring(){
   }
   // 날짜가 지난 금액고정 항목은 자동 확정
   const fixedIds = S.recur.filter(r => !r.variable).map(r => r.id);
-  if (fixedIds.length)
+  const fixedSet = new Set(fixedIds);
+  const needConfirm = !known || S.tx.some(x => x.status==='planned' && x.source==='recurring' && x.occurred_on <= t && fixedSet.has(x.recurring_id));
+  if (fixedIds.length && needConfirm) {
+    changed = true;
     await q(sb.from('transactions').update({ status:'confirmed' })
       .eq('status','planned').eq('source','recurring').lte('occurred_on', t).in('recurring_id', fixedIds));
+  }
+  return changed;
 }
 
 /* ---------- outbox (offline) ---------- */
@@ -460,7 +541,10 @@ async function flushOutbox(){
   catch (e) { if (!isNetErr(e)) showErr('대기열 전송 실패: ' + e.message); }
   outboxNote();
 }
-window.addEventListener('online', () => sb && user && flushOutbox().then(refresh));
+window.addEventListener('online', () => {
+  if (sb && user) flushOutbox().then(refresh);
+  else if (!sb && lsGet(LS.cache, null)) boot().catch(e => showErr(e.message));   // 오프라인으로 시작했던 경우 다시 연결
+});
 document.addEventListener('visibilitychange', () => { if (document.visibilityState==='visible' && sb && user) refresh(true); });
 
 let refreshing = false;
@@ -468,8 +552,9 @@ async function refresh(soft){
   if (refreshing) return; refreshing = true;
   try {
     await flushOutbox();
-    if (soft) await ensureRecurring();
     await Promise.all([loadMonth(), loadRecent()]);
+    if (soft && await ensureRecurring()) await loadMonth();
+    saveCache();
     if (S.tab !== 'input' || !soft) render(); else updateBadge();
   } catch (e) { if (!isNetErr(e)) showErr(e.message); }
   refreshing = false;
@@ -569,11 +654,12 @@ async function saveInput(){
   I.amt = ''; I.cat = null; I.memo = ''; I.type = 'expense'; I.allCats = false;
   renderInput();
   try {
+    if (!sb || !user) throw Object.assign(new Error('아직 연결 전'), { offline:true });   // 캐시 화면에서 바로 저장한 경우
     await q(sb.from('transactions').insert(row));
     toast('저장됨 · ' + label, '취소', async () => { await q(sb.from('transactions').delete().eq('id', row.id)); toast('삭제함'); refresh(); });
     S.recent.unshift(row);
     if (ymOf(row.occurred_on) === S.month) S.tx.unshift(row);
-    updateBadge();
+    updateBadge(); saveCache();
   } catch (e) {
     if (isNetErr(e)) { const box = lsGet(LS.outbox, []); box.push(row); lsSet(LS.outbox, box); outboxNote(); toast('오프라인 · 기기에 보관함 ' + label); }
     else showErr('저장 실패: ' + e.message);
@@ -982,8 +1068,11 @@ function addRule(){
 /* =====================================================================
    ACTIONS (event delegation)
    ===================================================================== */
+/* 서버 없이도 되는 동작 — 캐시 화면에서 연결이 끝나기 전에도 허용 */
+const LOCAL_ACTS = new Set(['saveCfg','resetCfg','reload','tab','key','itype','iwallet','idate','icat','allcats','fav','isave','flt','fltW','fltCat','incCorp','catJump','copyAll']);
 async function act(el, e){
   const a = el.dataset.act, v = el.dataset.v;
+  if (!sb && !LOCAL_ACTS.has(a)) { toast('연결 중… 잠시 후 다시 눌러줘'); return; }
   switch (a) {
     case 'saveCfg': {
       const n = normCfg($('#cfgUrl').value, $('#cfgKey').value);
@@ -998,7 +1087,7 @@ async function act(el, e){
     case 'resetCfg': try { localStorage.removeItem(LS.cfg); } catch {} return renderSetup();
     case 'login': return doAuth(false);
     case 'signup': return doAuth(true);
-    case 'logout': await sb.auth.signOut(); user = null; return renderLogin();
+    case 'logout': await sb.auth.signOut(); user = null; clearCache(); return renderLogin();
     case 'reload': return location.reload();
     case 'tab': S.tab = v; closeSheet(true); return render();
 
@@ -1105,7 +1194,7 @@ async function exportCsv(scope){
 boot().catch(e => {
   // 어떤 이유로든 시작이 실패하면 멈추지 말고 연결 화면으로 복구
   showErr('시작 실패: ' + e.message);
-  try { if (!user) renderSetup(!window.supabase); } catch {}
+  try { if (!user && !lsGet(LS.cache, null)) renderSetup(!window.supabase); } catch {}
 });
 </script>
 </body>
