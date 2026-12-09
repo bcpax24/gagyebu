@@ -139,6 +139,15 @@ label.lb{display:block; font-size:12.5px; color:var(--ink-2); margin:10px 0 5px}
 .chart{position:relative}
 .chart svg{display:block; width:100%; height:auto; touch-action:pan-y}
 .tip{position:absolute; top:0; background:var(--ink); color:var(--bg); font-size:12px; padding:6px 8px; border-radius:8px; pointer-events:none; white-space:nowrap; transform:translateX(-50%)}
+.fg{margin-top:12px}
+.fgh{display:flex; gap:6px; font-size:13px; color:var(--ink-2); font-weight:600; padding:4px 0 6px; border-bottom:1px solid var(--rule)}
+.fi{display:flex; align-items:center; gap:8px; width:100%; text-align:left; padding:8px 0; font-size:14px; border-bottom:1px solid var(--rule)}
+.fg .fi:last-child{border-bottom:0}
+.fi .st{width:18px; text-align:center; flex:none}
+.fi small{color:var(--ink-3); font-size:11.5px; margin-left:6px}
+.fi.plan{color:var(--ink-2)}
+.fi.due .st, .fi.miss .st, .fi.due small, .fi.miss small{color:var(--warn)}
+.fi.miss{opacity:.7}
 .wl{display:flex; justify-content:space-between; padding:7px 0; border-bottom:1px solid var(--rule); font-size:14px}
 .wl:last-child{border-bottom:0}
 .switch{position:relative; width:46px; height:28px; border-radius:14px; background:var(--track); transition:.15s; flex:none}
@@ -200,7 +209,7 @@ label.lb{display:block; font-size:12.5px; color:var(--ink-2); margin:10px 0 5px}
 
 <script>
 'use strict';
-const BUILD = 'v1.7';
+const BUILD = 'v1.8';
 const LS = { cfg:'gb.cfg', last:'gb.lastWallet', outbox:'gb.outbox', incCorp:'gb.incCorp', cache:'gb.cache' };
 
 /* Supabase 라이브러리: 버전 고정(브라우저·서비스워커가 오래 캐시) + 비차단 로드.
@@ -290,7 +299,9 @@ const I = { amt:'', type:'expense', wallet: lsGet(LS.last, null), date: today(),
 
 const W = id => S.wallets.find(w => w.id===id);
 const C = id => S.cats.find(c => c.id===id);
-const inStats = t => S.incCorp || !t.wallet_id || (W(t.wallet_id)?.include_in_stats ?? true);
+/* 고정비 판정: 자동이체(고정지출) 생성분 · 거래별 고정비 표시 · 고정비 카테고리 */
+const isFixedTx = t => t.source==='recurring' || !!t.is_fixed || !!C(t.category_id)?.is_fixed;
+const inStats = t =>S.incCorp || !t.wallet_id || (W(t.wallet_id)?.include_in_stats ?? true);
 
 /* ---------- error banner ---------- */
 function showErr(msg){ const b = $('#errbar'); b.textContent = `[${BUILD}] ` + msg + '  (탭하면 닫힘)'; b.classList.add('show'); }
@@ -678,7 +689,7 @@ function txRow(t){
   const acls = t.type==='income' ? 'inc' : t.type==='transfer' ? 'tr' : '';
   const tags = [
     t.source==='sms' ? '<span class="tag acc">문자</span>' : '',
-    t.source==='recurring' ? '<span class="tag">고정</span>' : '',
+    t.source==='recurring' || t.is_fixed ? '<span class="tag">고정</span>' : '',
     t.status==='planned' ? '<span class="tag warn">예정</span>' : '',
     uncat ? '<span class="tag warn">미분류</span>' : '',
     t.type==='transfer' ? '<span class="tag">이체</span>' : '',
@@ -727,8 +738,7 @@ function renderReport(){
   const total = cur.reduce((a,t) => a+t.amount, 0);
   const prevCmp = (curMonth ? prev.filter(t => +t.occurred_on.slice(8) <= todayD) : prev).reduce((a,t) => a+t.amount, 0);
   const prevTotal = prev.reduce((a,t) => a+t.amount, 0);
-  const isFixed = t => t.source==='recurring' || C(t.category_id)?.is_fixed;
-  const fixed = cur.filter(isFixed).reduce((a,t) => a+t.amount, 0);
+  const fixed = cur.filter(isFixedTx).reduce((a,t) => a+t.amount, 0);
   const planned = S.tx.filter(t => t.status==='planned' && t.type==='expense' && inStats(t));
   const plannedSum = planned.reduce((a,t) => a+t.amount, 0);
   const income = S.tx.filter(t => t.type==='income' && t.status==='confirmed').reduce((a,t) => a+t.amount, 0);
@@ -757,6 +767,8 @@ function renderReport(){
       ${income ? `<div class="muted" style="margin-top:10px">수입 <b class="num" style="color:var(--ink)">${won(income)}원</b> · 수입−지출 <b class="num" style="color:var(--ink)">${won(income-total)}원</b></div>` : ''}
     </div>
 
+    ${fixedCard(curMonth)}
+
     <div class="card">
       <div class="h">결제수단별 (전체)</div>
       ${Object.keys(byW).length ? Object.entries(byW).sort((a,b) => b[1]-a[1]).map(([k,v]) => { const w = W(k); return `<div class="wl"><span>${esc(w?.name || '결제수단 없음')} ${w && !w.include_in_stats ? '<span class="tag">통계 제외</span>' : ''}</span><b class="num">${won(v)}</b></div>`; }).join('') : '<div class="muted">없음</div>'}
@@ -779,6 +791,48 @@ function renderReport(){
 
   </div>`;
   drawCum(cur, prev, curMonth ? todayD : daysIn(S.month));
+}
+
+/* ---------- 리포트: 고정비 카드 ----------
+   합계 = 확정 + 예정, 지난달(확정+예정)과 비교. 카테고리 묶음별 소계와 항목별 상태 */
+function fixedCard(curMonth){
+  const t0 = today();
+  const fx = arr => arr.filter(t => t.type==='expense' && t.status!=='skipped' && inStats(t) && isFixedTx(t));
+  const cur = fx(S.tx), prev = fx(S.prevTx);
+  const sum = arr => arr.reduce((a,t) => a+t.amount, 0);
+  const conf = sum(cur.filter(t => t.status==='confirmed')), plan = sum(cur.filter(t => t.status==='planned'));
+  const total = conf + plan, prevTotal = sum(prev);
+
+  const items = cur.map(t => ({ id:t.id, name: t.memo || C(t.category_id)?.name || '고정비', amt:t.amount, cat:t.category_id, date:t.occurred_on,
+    st: t.status==='confirmed' ? 'ok' : t.occurred_on <= t0 ? 'due' : 'plan' }));
+  // 이번 달인데 아직 생성되지 않은 자동이체 (방금 추가했거나 동기화 전)
+  if (curMonth) S.recur.filter(r => r.active && r.type==='expense' && !S.tx.some(t => t.recurring_id===r.id)
+      && (S.incCorp || !r.wallet_id || (W(r.wallet_id)?.include_in_stats ?? true)))
+    .forEach(r => items.push({ id:null, name:r.name, amt:r.amount, cat:r.category_id, date:`${S.month}-${pad(Math.min(r.day, daysIn(S.month)))}`, st:'miss' }));
+  if (!items.length) return `<div class="card"><div class="h">고정비</div>
+    <div class="muted">설정 → 고정지출에 자동이체를 등록하거나, 거래 편집에서 "고정비로 집계"를 켜면 여기에 모여.</div></div>`;
+
+  const groups = {};
+  items.forEach(i => (groups[i.cat || '_'] ||= []).push(i));
+  const gsum = g => g.reduce((a,i) => a + (i.st==='miss' ? 0 : i.amt), 0);
+  const order = Object.keys(groups).sort((a,b) => gsum(groups[b]) - gsum(groups[a]));
+  const ST = { ok:['✓','확정'], plan:['⏳','예정'], due:['⚠','확인 필요'], miss:['⚠','아직 안 들어옴'] };
+  const md = d => `${+d.slice(5,7)}/${+d.slice(8)}`;
+  const diff = total - prevTotal;
+  const missN = items.filter(i => i.st==='miss').length;
+
+  return `<div class="card">
+    <div class="h">고정비</div>
+    <div class="kpi num">${won(total)}원</div>
+    <div class="delta">${prevTotal ? `지난달 대비 <b class="num">${diff>=0?'+':''}${won(diff)}원</b>${diff ? ` (${diff>0?'▲':'▼'} ${Math.abs(Math.round(diff/prevTotal*100))}%)` : ''}` : '지난달 기록 없음'}</div>
+    <div class="muted" style="margin-top:4px">확정 <b class="num">${won(conf)}</b> · 예정 <b class="num">${won(plan)}</b>${missN ? ` · 미반영 ${missN}건` : ''}</div>
+    ${order.map(k => { const c = C(k), g = groups[k].sort((a,b) => a.date < b.date ? -1 : 1);
+      return `<div class="fg"><div class="fgh"><span>${esc(c?.icon || '📌')} ${esc(c?.name || '기타 고정비')}</span><span class="sp"></span><b class="num">${won(gsum(g))}</b></div>
+        ${g.map(i => `<${i.id ? `button data-act="editTx" data-v="${i.id}"` : 'div'} class="fi ${i.st}">
+          <span class="st" title="${ST[i.st][1]}">${ST[i.st][0]}</span>
+          <span class="sp">${esc(i.name)}<small>${md(i.date)} · ${ST[i.st][1]}</small></span>
+          <span class="num">${i.st==='miss' ? '약 ' : ''}${won(i.amt)}</span></${i.id ? 'button' : 'div'}>`).join('')}</div>`; }).join('')}
+  </div>`;
 }
 
 function drawCum(cur, prev, upto){
@@ -921,6 +975,8 @@ function editTx(id){
     <label class="lb">날짜</label><input class="field" type="date" id="eDate" value="${t.occurred_on}">
     <label class="lb">메모</label><input class="field" id="eMemo" value="${esc(t.memo||'')}">
     <label class="chk hidden" id="eRuleWrap"><input type="checkbox" id="eRule"><span id="eRuleTxt"></span></label>
+    ${t.source==='recurring' ? '' : `<div class="row" style="margin-top:14px"><span class="sp">고정비로 집계</span><button class="switch ${t.is_fixed?'on':''}" id="eFix" aria-label="고정비로 집계"></button></div>
+      <div class="muted" id="eFixTxt"></div>`}
     ${t.raw_text ? `<div class="raw">${esc(t.raw_text)}</div>` : ''}
     <div class="acts">
       ${t.source==='recurring'
@@ -934,15 +990,21 @@ function editTx(id){
       const show = !!(memo && c && t.type!=='transfer' && !S.rules.some(r => r.keyword===memo && r.category_id===c.id));
       $('#eRuleWrap').classList.toggle('hidden', !show);
       if (show) $('#eRuleTxt').textContent = `"${memo}"가 들어간 문자는 다음부터 자동으로 ${c.icon} ${c.name}로 분류`;
+      const fx = $('#eFixTxt');
+      if (fx) fx.textContent = c?.is_fixed ? `${c.name} 카테고리는 고정비라 끄더라도 고정비에 포함돼.`
+        : '이 거래만 리포트의 고정비 합계에 넣어. (예: 정기 처방, 학원비)';
     };
     st._onPick = ruleUpd; bindPicks(sh, st); $('#eMemo').oninput = ruleUpd;
     if (!t.category_id) { $('#eRule').checked = true; } ruleUpd();
+    const fixBtn = $('#eFix'); if (fixBtn) fixBtn.onclick = e => e.currentTarget.classList.toggle('on');
     $('#eSave').onclick = async () => {
       const amount = parseInt($('#eAmt').value.replace(/[^0-9-]/g,''), 10);
       if (!amount) { $('#eAmt').focus(); return; }
       const memo = $('#eMemo').value.trim() || null;
       const patch = { amount, type:st.type, category_id:st.cat || null, wallet_id:st.wallet || null,
                       occurred_on: $('#eDate').value || t.occurred_on, memo, status: t.status==='planned' ? 'confirmed' : t.status };
+      // 바뀐 경우에만 보냄 → DB에 is_fixed 열을 아직 안 만들었어도 다른 수정은 그대로 동작
+      if (fixBtn && fixBtn.classList.contains('on') !== !!t.is_fixed) patch.is_fixed = fixBtn.classList.contains('on');
       try {
         await q(sb.from('transactions').update(patch).eq('id', t.id));
         if (memo && st.cat && !$('#eRuleWrap').classList.contains('hidden') && $('#eRule').checked) {
@@ -952,7 +1014,7 @@ function editTx(id){
           S.rules = await q(sb.from('rules').select('*').order('created_at', { ascending:false }));
         }
         closeSheet(); await refresh();
-      } catch (e) { showErr('저장 실패: ' + e.message); }
+      } catch (e) { showErr('저장 실패: ' + e.message + (/is_fixed/.test(e.message) ? ' → Supabase SQL Editor에서 schema.sql을 다시 실행해줘 (고정비 열 추가).' : '')); }
     };
     const del = $('#eDel'); if (del) armDelete(del, async () => { await q(sb.from('transactions').delete().eq('id', t.id)); closeSheet(); toast('삭제함'); refresh(); });
     const skip = $('#eSkip'); if (skip) skip.onclick = async () => {
